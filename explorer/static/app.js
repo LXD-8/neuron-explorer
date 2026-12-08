@@ -19,18 +19,31 @@ const fmtDose = d => (d > 0 ? "+" : d < 0 ? "−" : "") + Math.abs(d);
 // brand names stay in their own script; never lowercase or translate them as identifiers
 const agentName = kind => (kind === "codex" ? "Codex" : kind === "dsh" ? "DSH" : "Claude");
 // backend/network errors keep their raw text in data-raw, so a language switch can relabel them in place
-function errorNode(raw, label) {
+// a server error code with a matching agent.err.* translation, or null: the code survives language changes and reloads
+function codeText(code) {
+  if (!code) return null;
+  const s = t(`agent.err.${code}`);
+  return s === `agent.err.${code}` ? null : s;
+}
+function errorNode(raw, label, code) {
   const d = document.createElement("div");
   d.className = "err-raw";
   if (label) d.dataset.label = label;
+  if (code && codeText(code)) d.dataset.code = code;
   d.dataset.raw = String(raw ?? "");
-  d.textContent = label ? t("error.label", { label, error: localizeError(raw) }) : localizeError(raw);
+  const error = codeText(code) ?? localizeError(raw);
+  d.textContent = label ? t("error.label", { label, error }) : error;
   return d;
 }
 function markError(el, raw) { if (!el) return; el.textContent = ""; el.append(errorNode(raw)); }
-function agentError(raw, label) { const d = errorNode(raw, label); d.classList.add("a-err"); return d; }
+function agentError(raw, label, code) { const d = errorNode(raw, label, code); d.classList.add("a-err"); return d; }
 function relabelErrors(root = document) {
   for (const el of root.querySelectorAll(".err-raw")) {
+    const coded = codeText(el.dataset.code);
+    if (coded != null) {
+      el.textContent = el.dataset.label ? t("error.label", { label: el.dataset.label, error: coded }) : coded;
+      continue;
+    }
     if (el.dataset.raw == null) continue;
     const error = localizeError(el.dataset.raw);
     el.textContent = el.dataset.label ? t("error.label", { label: el.dataset.label, error }) : error;
@@ -1050,10 +1063,6 @@ function setAgentKind(kind) {
   $("#a-input").placeholder = t(`agent.ask.${agent.kind}`);
   $("#a-input").title = t(`agent.inputTitle.${agent.kind}`);
 }
-function agentErrorMessage(r) {
-  if (r && r.code) { const s = t(`agent.err.${r.code}`); if (s !== `agent.err.${r.code}`) return s; }
-  return String((r && r.error) || r || "");
-}
 document.addEventListener("i18nchange", () => { if (agent && agent.kind) setAgentKind(agent.kind); });
 $("#a-agent").addEventListener("change", e => {
   const kind = e.target.value;
@@ -1244,9 +1253,9 @@ async function agentTurn(message, shown, shownCls = "user", atts = []) {
   try {
     const r = await api("/api/agent/send", { chat: agent.chat, agent: agent.kind, message, attachments: atts.map(a => a.id),
       ...(f && f.kind === "neuron" ? { layer: f.layer, n: f.n } : f && f.kind === "head" ? { layer: f.layer, head: f.n } : {}) });
-    if (r.error) throw new Error(agentErrorMessage(r));
+    if (r.error) throw Object.assign(new Error(String(r.error)), { code: r.code });
   } catch (err) {
-    const d = agentError(err.message || err); putInBox(d); finishTurn();
+    const d = agentError(err.message || err, null, err.code); putInBox(d); finishTurn();
   } finally { agent.sending--; }
   return out;
 }
