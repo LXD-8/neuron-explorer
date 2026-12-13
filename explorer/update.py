@@ -89,8 +89,12 @@ def _check_source(url):
 
 
 def _check_branch(branch):
-    # the branch name goes into a refspec and a ref name, so keep it to what a branch can actually be called
-    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$", branch or ""):
+    # the branch name goes into a refspec and a ref name, so keep it to what git itself accepts as a branch:
+    # a ref may not contain `..` or `@{`, end in `/` or `.`, or have a component ending in `.lock`
+    name = branch or ""
+    if (not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$", name) or ".." in name or "@{" in name
+            or name.endswith(("/", ".")) or "//" in name
+            or any(part.endswith(".lock") for part in name.split("/"))):
         raise UpdateError("update.bad_upstream", "EXPLORER_UPSTREAM_BRANCH is not a branch name: %r" % branch)
 
 
