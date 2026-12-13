@@ -1060,7 +1060,10 @@ function setAgentKind(kind) {
   selectedAgent = agent.kind;
   $("#a-agent").value = agent.kind;
   $('#tabs button[data-tab="claude"]').textContent = agentName(agent.kind);
-  $("#a-input").placeholder = t(`agent.ask.${agent.kind}`);
+  // the field is named after the agent too, so a screen reader does not announce "Ask Claude…" for a DSH chat
+  const ask = `agent.ask.${agent.kind}`;
+  $("#a-input").placeholder = t(ask);
+  $("#a-input").setAttribute("aria-label", t(ask));
   $("#a-input").title = t(`agent.inputTitle.${agent.kind}`);
 }
 document.addEventListener("i18nchange", () => { if (agent && agent.kind) setAgentKind(agent.kind); });
