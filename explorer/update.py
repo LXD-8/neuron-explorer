@@ -34,6 +34,10 @@ REF = "refs/remotes/neuron-upstream/" + BRANCH
 ALLOWED_TRANSPORTS = ("https", "ssh", "file")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
+# How long a check may wait for another process's fetch when *this* checkout has no private ref yet (the first check).
+# Only that case waits: once the ref exists, a racing fetch is skipped instead.
+FETCH_RETRY_SECONDS = 2.0
+
 
 class UpdateError(RuntimeError):
     def __init__(self, code, message):
@@ -131,14 +135,7 @@ def check(fetch=True):
     _check_source(UPSTREAM)
     _check_branch(BRANCH)
     if fetch:
-        try:
-            with _fetch_lock():
-                _run(["fetch", "--quiet", "--no-tags", UPSTREAM, "+refs/heads/%s:%s" % (BRANCH, REF)], timeout=60)
-        except UpdateError as e:
-            if e.code == "update.timeout":
-                raise
-            if e.code != "update.fetch_busy":  # a racing fetch is fine: it writes the same ref
-                raise UpdateError("update.fetch_failed", str(e))
+        _fetch_branch()
     current = _sha("HEAD")
     try:
         latest = _sha(REF)
@@ -262,6 +259,37 @@ def _fetch_lock():
         yield
     finally:
         drop_lock(fh)
+
+
+def _ref_exists():
+    return _run(["rev-parse", "--verify", "--quiet", REF], check=False).returncode == 0
+
+
+def _fetch_branch():
+    """Fetch BRANCH into the private ref.
+
+    A racing fetch is nothing to wait for: it writes the same ref, so the loser just reads what is already there.  The
+    first check on a checkout is the one case that cannot be skipped — there is no ref to read yet — so a busy lock is
+    retried for a moment (FETCH_RETRY_SECONDS at most) instead of failing the first click with "could not reach
+    GitHub"."""
+    deadline = time.monotonic() + FETCH_RETRY_SECONDS
+    while True:
+        try:
+            with _fetch_lock():
+                _run(["fetch", "--quiet", "--no-tags", UPSTREAM, "+refs/heads/%s:%s" % (BRANCH, REF)], timeout=60)
+            return
+        except UpdateError as e:
+            if e.code == "update.timeout":
+                raise
+            if e.code != "update.fetch_busy":
+                raise UpdateError("update.fetch_failed", str(e))
+            if _ref_exists():  # the racing fetch writes this ref: report what it already fetched
+                return
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise UpdateError("update.fetch_failed",
+                                  "another process is fetching %s/%s; try again in a moment" % (UPSTREAM, BRANCH))
+            time.sleep(min(0.05, left))
 
 
 def apply_update():
