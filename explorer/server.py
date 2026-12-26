@@ -2013,8 +2013,10 @@ async def _dsh_start(c, item):
     key = _dsh_api_key()
     if not key:
         c["busy"] = False
-        _emit(c, {"t": "error", "error": "DSH needs a DeepSeek API key: export DEEPSEEK_API_KEY, or store it in "
-                                        "~/.dsh/.credentials.yaml under refs.DEEPSEEK_API_KEY."})
+        # The code lets the page show its own translation and relabel the message on a language switch.
+        _emit(c, {"t": "error", "code": "dsh_no_api_key",
+                  "error": "DSH needs a DeepSeek API key: export DEEPSEEK_API_KEY, or store it in "
+                           "~/.dsh/.credentials.yaml under refs.DEEPSEEK_API_KEY."})
         _emit(c, {"t": "done"})
         return
     cmd = [_dsh_bin(), "--profile", DSH_PROFILE, "--json"]
@@ -2132,12 +2134,39 @@ async def _dsh_pump(c, proc):
                     _emit(c, {"t": "error", "error": err_text.strip()[-600:] or f"dsh exited {code}"})
                 _emit(c, {"t": "done"})
                 c["turn"] = []
-        # a message sent mid-turn waits for the process to end, then runs as its own turn. The lock keeps a send
-        # racing this cleanup from starting two processes for the same chat.
-        if c.get("dsh_queue"):
-            async with c.setdefault("dsh_lock", asyncio.Lock()):
-                if c.get("proc") is None and c.get("dsh_queue"):
-                    await _dsh_start(c, c["dsh_queue"].pop(0))
+        # a message sent mid-turn waits for the process to end, then runs as its own turn. The queue is
+        # drained under the chat's lock with a draining flag, so a send racing this cleanup cannot overtake
+        # messages queued earlier or start a second process for the same chat.
+        await _dsh_drain(c)
+
+
+async def _dsh_drain(c):
+    """Start queued turns oldest first, one at a time, until the queue is empty or a process is running.
+
+    `dsh_draining` marks the task that owns the queue while it is between taking an item and starting (or
+    failing to start) it; a send that arrives in that window queues behind the older messages instead of
+    starting its own turn first.  A start that fails (no key, spawn error) emits its own error and the loop
+    continues with the next queued message, so one failure cannot strand the messages behind it.
+    """
+    lock = c.setdefault("dsh_lock", asyncio.Lock())
+    async with lock:
+        if c.get("dsh_draining") or c.get("proc") is not None:
+            return
+        c["dsh_draining"] = True
+    try:
+        while True:
+            async with lock:
+                if c.get("proc") is not None or not c.get("dsh_queue"):
+                    # clear the flag with the final check, under the same lock a send uses: anything queued
+                    # before this point is seen above (or makes the send start it itself), never stranded
+                    c["dsh_draining"] = False
+                    return
+                item = c["dsh_queue"].pop(0)
+            await _dsh_start(c, item)
+    except BaseException:
+        async with lock:
+            c["dsh_draining"] = False
+        raise
 
 
 async def _dsh_send(c, msg, shown, attachments):
@@ -2151,10 +2180,22 @@ async def _dsh_send(c, msg, shown, attachments):
     item = {"prompt": _dsh_message(msg, attachments), "shown": shown}
     lock = c.setdefault("dsh_lock", asyncio.Lock())
     async with lock:
-        if c.get("proc") is not None and c["proc"].returncode is None:
+        proc = c.get("proc")
+        # Queue whenever there is older work ahead of this message: a running turn, a queue left from one
+        # that has just exited, or a drain already in progress.  Only an idle chat with nothing queued
+        # starts its turn right here.
+        if c.get("dsh_queue") or c.get("dsh_draining") or (proc is not None and proc.returncode is None):
             c.setdefault("dsh_queue", []).append(item)
-            return {"ok": True, "queued": True}
-        await _dsh_start(c, item)
+            queued = True
+        else:
+            queued = False
+            await _dsh_start(c, item)
+    if queued:
+        # The running process's pump normally drains the queue.  If nothing else owns it (the move that
+        # emptied `proc` has already finished without starting a new turn), take over here so this message
+        # cannot wait for a later send.  Older queued messages stay ahead of it.
+        await _dsh_drain(c)
+        return {"ok": True, "queued": True}
     return {"ok": True}
 
 

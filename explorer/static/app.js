@@ -1066,7 +1066,6 @@ function setAgentKind(kind) {
   $("#a-input").setAttribute("aria-label", t(ask));
   $("#a-input").title = t(`agent.inputTitle.${agent.kind}`);
 }
-document.addEventListener("i18nchange", () => { if (agent && agent.kind) setAgentKind(agent.kind); });
 $("#a-agent").addEventListener("change", e => {
   const kind = e.target.value;
   try { localStorage.setItem("explorer.agentKind", kind); } catch {}
@@ -1232,7 +1231,7 @@ function onAgentEvent(e) {
     agent.segText += e.text; agent.reply += e.text; agent.seg.innerHTML = md(agent.segText);
   } else if (e.t === "tool") { agent.seg = null; putInBox(toolDetails(e)); }
   else if (e.t === "tool_result") { if (agent.box) fillTool(agent.box, e); }
-  else if (e.t === "error") { putInBox(agentError(e.error)); }
+  else if (e.t === "error") { putInBox(agentError(e.error, null, e.code)); }
   if (stick) th.scrollTop = th.scrollHeight;
 }
 function finishTurn() {
@@ -1320,7 +1319,7 @@ async function openPast(chat, kind) {
       segText += (segText ? "\n\n" : "") + e.text; seg.innerHTML = md(segText);
     } else if (e.t === "tool") { seg = null; box.append(toolDetails(e)); }
     else if (e.t === "tool_result") fillTool(box, e);
-    else if (e.t === "error") { seg = null; box.append(agentError(e.error)); }
+    else if (e.t === "error") { seg = null; box.append(agentError(e.error, null, e.code)); }
   }
   closeEvents(); if (agent.busy) { agent.box = null; finishTurn(); }
   agent.chat = chat; setAgentKind(kind); clearAgentMarks(); addTurnControls(); saveAgent(); openEvents();
