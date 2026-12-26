@@ -1013,6 +1013,7 @@ window.__ne = { map, state, scatter };
 let updateInfo = null;
 let updateOverlay = null;
 let updateBusy = false;
+let updateMessage = null;  // for a message dialog: returns its current {title, body}, so a language switch can relabel it
 
 const shortSHA = s => String(s || "").slice(0, 7);
 const updateErrKey = code => ({
@@ -1042,6 +1043,7 @@ function closeUpdateDialog() {
   updateOverlay.remove();
   updateOverlay = null;
   updateBusy = false;
+  updateMessage = null;
 }
 
 function updateDialogShell(title, bodyHTML, actionsHTML) {
@@ -1059,9 +1061,10 @@ function updateDialogShell(title, bodyHTML, actionsHTML) {
   return overlay;
 }
 
-function showUpdateMessage(title, body) {
+function showUpdateMessage(title, body, relabel = null) {
   updateDialogShell(title, `<p>${esc(body)}</p>`,
     `<button id="u-ok" class="primary">${esc(t("update.ok"))}</button>`);
+  updateMessage = relabel;
   $("#u-ok").onclick = closeUpdateDialog;
 }
 
@@ -1103,7 +1106,10 @@ async function checkUpdates() {
     } else {
       btn.classList.remove("has");
       btn.title = t("update.check");
-      showUpdateMessage(t("update.check"), t("update.none", { sha: shortSHA(r.current) }));
+      const sha = shortSHA(r.current);
+      const relabel = () => ({ title: t("update.check"), body: t("update.none", { sha }) });
+      const m = relabel();
+      showUpdateMessage(m.title, m.body, relabel);
     }
   } catch (err) {
     showUpdateMessage(t("update.check"), updateErrorText({ error: String(err.message || err) }));
@@ -1145,17 +1151,17 @@ async function applyUpdate() {
     const r = await api("/api/update/apply", {});
     if (!r.ok) throw new Error(updateErrorText(r));
     if (r.up_to_date) {
+      const sha = shortSHA(r.commit);
+      const relabel = () => ({ title: t("update.check"), body: t("update.none", { sha }) });
+      const m = relabel();
       closeUpdateDialog();
-      showUpdateMessage(t("update.check"), t("update.none", { sha: shortSHA(r.commit) }));
+      showUpdateMessage(m.title, m.body, relabel);
       return;
     }
     updateBusy = false;
     const previous = r.previous || "";  // the commit this update replaced, named if the new one does not start
-    if (status) {
-      status.textContent = r.deps_ok === false
-        ? t("update.depsWarning", { error: r.deps_error || "" }) + " " + t("update.restarting")
-        : t("update.done", { sha: shortSHA(r.commit) });
-    }
+    // apply_update() either succeeds (deps synced, deps_ok true) or throws update.deps_failed after rolling back.
+    if (status) status.textContent = t("update.done", { sha: shortSHA(r.commit) });
     if (apply) apply.textContent = t("update.applying");
     try {
       const rr = await api("/api/update/restart", {});
@@ -1186,6 +1192,13 @@ document.addEventListener("i18nchange", () => {
     if (btn) btn.title = tp("update.available", updateInfo.count || 1, { n: updateInfo.count || 1 });
   }
   if (!updateOverlay || updateBusy) return;  // never rebuild mid-apply: it would drop the status and re-enable Apply
+  if (updateMessage) {
+    // the "already up to date" box: retranslate it in place. updateInfo may still describe an update that was
+    // offered before the last check/apply found there is nothing to do, so it must not decide what is shown.
+    const m = updateMessage();
+    showUpdateMessage(m.title, m.body, updateMessage);
+    return;
+  }
   if (updateInfo && updateInfo.available) openUpdateDialog(updateInfo);
   else closeUpdateDialog();
 });
